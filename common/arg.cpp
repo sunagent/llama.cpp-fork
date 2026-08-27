@@ -4106,6 +4106,20 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         }
     ).set_spec().set_examples({LLAMA_EXAMPLE_SPECULATIVE, LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_CLI}).set_env("LLAMA_ARG_SPEC_DRAFT_P_MIN"));
     add_opt(common_arg(
+        {"--spec-draft-temperature", "--draft-temperature"}, "T",
+        string_format("draft sampling temperature (default: %.2f, 0 = disabled)", (double)params.speculative.draft.draft_temp),
+        [](common_params & params, const std::string & value) {
+            params.speculative.draft.draft_temp = std::stof(value);
+        }
+    ).set_spec().set_examples({LLAMA_EXAMPLE_SPECULATIVE, LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_CLI}).set_env("LLAMA_ARG_SPEC_DRAFT_TEMPERATURE"));
+    add_opt(common_arg(
+        {"--spec-draft-top-k", "--draft-top-k"}, "N",
+        string_format("draft sampling top_k (default: %d)", params.speculative.draft.draft_top_k),
+        [](common_params & params, int value) {
+            params.speculative.draft.draft_top_k = value;
+        }
+    ).set_spec().set_examples({LLAMA_EXAMPLE_SPECULATIVE, LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_CLI}).set_env("LLAMA_ARG_SPEC_DRAFT_TOP_K"));
+    add_opt(common_arg(
         {"--spec-draft-backend-sampling"},
         {"--no-spec-draft-backend-sampling"},
         string_format("offload draft sampling to the backend (default: %s)",

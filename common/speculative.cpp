@@ -1412,8 +1412,13 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
         for (auto & s : smpls) {
             common_params_sampling sparams;
             sparams.no_perf  = false;
-            sparams.top_k    = 10;
-            sparams.samplers = { COMMON_SAMPLER_TYPE_TOP_K };
+            sparams.temp     = this->params.draft_temp;
+            sparams.top_k    = this->params.draft_top_k;
+            if (this->params.draft_temp > 0.0f) {
+                sparams.samplers = { COMMON_SAMPLER_TYPE_TEMPERATURE, COMMON_SAMPLER_TYPE_TOP_K };
+            } else {
+                sparams.samplers = { COMMON_SAMPLER_TYPE_TOP_K };
+            }
             s.reset(common_sampler_init(llama_get_model(ctx_dft), sparams));
         }
 
@@ -1422,7 +1427,10 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
         if (this->params.backend_sampling) {
             for (llama_seq_id seq_id = 0; seq_id < (llama_seq_id) n_seq; ++seq_id) {
                 llama_sampler * chain = llama_sampler_chain_init(llama_sampler_chain_default_params());
-                llama_sampler_chain_add(chain, llama_sampler_init_top_k(10));
+                if (this->params.draft_temp > 0.0f) {
+                    llama_sampler_chain_add(chain, llama_sampler_init_temp(this->params.draft_temp));
+                }
+                llama_sampler_chain_add(chain, llama_sampler_init_top_k(this->params.draft_top_k));
 
                 if (!llama_set_sampler(ctx_dft, seq_id, chain)) {
                     SPC_WRN("backend offload failed for seq_id=%d; using CPU sampler\n", (int) seq_id);
@@ -1483,6 +1491,27 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
         if (N <= 0) {
             return;
         }
+
+        // Reset per-sequence draft state carried over from a previous task.
+        // Without this, a leftover pending_h/verify_h row from an earlier task
+        // can leak into the first draft of the new prompt (e.g. after a code
+        // task), producing garbage draft logits that sometimes stop the new
+        // request after a single token (observed as n_gen = 1 / 0 ms eval).
+        pending_h[seq_id].assign(n_embd, 0.0f);
+        verify_h[seq_id].clear();
+        verify_h_rows[seq_id] = 0;
+        i_last[seq_id] = -1;
+        i_batch_beg[seq_id] = -1;
+        i_batch_end[seq_id] = -1;
+        if (chain_heads) {
+            chain_h[seq_id].clear();
+        }
+
+        // NOTE: do NOT wipe ctx_dft KV here - begin() runs after the prompt
+        // prefill has already written draft KV for this sequence, and the
+        // server prompt-cache restore also happens before this point. The
+        // stale draft-KV suffix left by a cached previous task is handled in
+        // server_prompt_cache::load (it trims [cached_len, end) after restore).
 
         auto * ctx_dft = this->params.ctx_dft;
         const llama_pos pos_max = llama_memory_seq_pos_max(llama_get_memory(ctx_dft), seq_id);
@@ -1696,6 +1725,21 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
 
                 // add drafted token for each sequence
                 const llama_token id = cur_p->data[0].id;
+
+                // a well-trained drafter never proposes EOS mid-sequence; this
+                // happens only when draft state is polluted (e.g. stale KV from
+                // a previous task). Accepting such a draft makes the server stop
+                // the new task after 1 token with empty output. Drop it.
+                {
+                    const llama_token eos = llama_vocab_eos(llama_model_get_vocab(llama_get_model(ctx_dft)));
+                    if (id == eos) {
+                        SPC_DBG(" - seq_id %d: dropped draft EOS (polluted draft state?)\n", seq_id);
+                        drafting[seq_id] = false;
+                        n_drafting--;
+
+                        continue;
+                    }
+                }
 
                 // only collect very high-confidence draft tokens
                 if (cur_p->data[0].p < params.p_min) {
@@ -2393,6 +2437,17 @@ common_params common_base_params_to_speculative(const common_params & params) {
         result.n_gpu_layers          = params_spec.n_gpu_layers;
         result.tensor_buft_overrides = params_spec.tensor_buft_overrides;
 
+        // SPLIT_MODE_TENSOR fix: the draft model must never inherit the
+        // target's tensor split mode. DFlash/DSpark share tensors with the
+        // target (tok_embd/output) which may be split along axis 0 under
+        // tensor parallelism; per-row ops (GET_ROWS, TOP_K) in the draft
+        // graph cannot consume axis-0-split inputs. Force the draft context
+        // to a single-device (non-split) scheduler - shared tensors are then
+        // copied into the draft's own buffers instead of being split.
+        if (params.split_mode == LLAMA_SPLIT_MODE_TENSOR) {
+            result.split_mode = LLAMA_SPLIT_MODE_NONE;
+        }
+
         if (params_spec.cpuparams.n_threads > 0) {
             result.cpuparams.n_threads       = params_spec.cpuparams.n_threads;
             result.cpuparams_batch.n_threads = params_spec.cpuparams_batch.n_threads;
@@ -2467,6 +2522,11 @@ common_speculative_init_result::common_speculative_init_result(
         }
 
         pimpl->model.reset(model_dft);
+
+        // T2-6a: shrink the draft context so the draft KV cache (48KB/token) fits in
+        // GPU0 VRAM instead of spilling to system RAM. Measured +2.8% @58K, but caps
+        // usable context at 96K. USER REQUIRES 150K -> disabled; revert by uncommenting.
+        // cparams.n_ctx = 98304;
 
         llama_context * ctx_dft = llama_init_from_model(model_dft, cparams);
         if (ctx_dft == nullptr) {

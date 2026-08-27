@@ -1821,7 +1821,6 @@ bool server_prompt_cache::load(server_prompt & prompt, const server_tokens & tok
 
     if (it_best != states.end()) {
         SRV_TRC(" - found better prompt with f_keep = %.3f, f_sim = %.3f\n", f_keep_best, f_sim_best);
-
         {
             auto & data = it_best->data.main;
 
@@ -1856,9 +1855,23 @@ bool server_prompt_cache::load(server_prompt & prompt, const server_tokens & tok
             }
         }
 
+        // trim any draft-KV rows behind the restored prompt length. the cached
+        // state was saved when the previous task had grown beyond the common
+        // prefix, and those stale rows feed garbage into the MTP draft
+        // attention of the new prompt (empty/EOS output after 1 token).
+        if (ctx_dft && lcp_best > 0) {
+            llama_memory_seq_rm(llama_get_memory(ctx_dft), id_slot, lcp_best, -1);
+        }
+
         prompt = std::move(it_best->prompt);
 
         states.erase(it_best);
+    } else {
+        // no cache hit: no state was restored for this slot, so wipe any
+        // draft-KV residue left by the previous task on this sequence.
+        if (ctx_dft) {
+            llama_memory_seq_rm(llama_get_memory(ctx_dft), id_slot, 0, -1);
+        }
     }
 
     return true;

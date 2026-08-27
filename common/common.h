@@ -328,6 +328,9 @@ struct common_params_speculative_draft {
     float p_split = 0.1f; // speculative decoding split probability
     float p_min   = 0.0f; // minimum speculative decoding probability (greedy)
 
+    float draft_temp  = 0.0f; // draft sampling temperature (0 = disabled/no temp sampler)
+    int32_t draft_top_k = 10; // draft sampling top_k
+
     bool backend_sampling = true; // offload draft sampling to the backend (default: on)
 
     common_params_model mparams;
