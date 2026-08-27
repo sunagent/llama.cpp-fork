@@ -1391,6 +1391,7 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
         bool     degraded   = false;
     };
     std::vector<acc_telemetry_t> acc_telemetry;
+    std::vector<uint8_t>         sync_buf; // scratch for recurrent-state sync (tgt -> dft)
 
     common_speculative_impl_draft_mtp(const common_params_speculative & params, uint32_t n_seq)
         : common_speculative_impl(COMMON_SPECULATIVE_TYPE_DRAFT_MTP, n_seq)
@@ -1698,6 +1699,27 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
             n_drafting++;
             drafting[seq_id] = true;
             common_sampler_reset(smpls[seq_id].get());
+
+            // sync the recurrent (SSM) state from the target context to the
+            // draft context at the start of every draft cycle. the drafter
+            // otherwise accumulates its own recursive state across the draft
+            // cycle, which drifts from the target in long contexts (the MTP
+            // head sees a different mix of long/short-range memory) and
+            // collapses acceptance (measured 0.26 at 68k vs 0.46 at 17k on
+            // Qwen3.8-27B, same as llama.cpp #23322 for Qwen3.6 SWA/hybrid).
+            if (!is_mem_shared && params.ctx_tgt) {
+                const auto flags = LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY;
+                const size_t sz = llama_state_seq_get_size_ext(params.ctx_tgt, seq_id, flags);
+                if (sz > 0) {
+                    if (sync_buf.size() < sz) {
+                        sync_buf.resize(sz);
+                    }
+                    const size_t got = llama_state_seq_get_data_ext(params.ctx_tgt, sync_buf.data(), sz, seq_id, flags);
+                    if (got > 0) {
+                        llama_state_seq_set_data_ext(ctx_dft, sync_buf.data(), got, seq_id, flags);
+                    }
+                }
+            }
 
             common_batch_add(batch, dp.id_last, dp.n_past, { seq_id }, true);
             std::memcpy(batch.embd + (size_t) (batch.n_tokens - 1) * n_embd, pending_h[seq_id].data(), row_bytes);
