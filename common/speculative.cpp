@@ -1379,6 +1379,19 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
     std::vector<int>                i_last;
     std::vector<std::vector<float>> chain_h;
 
+    // rolling draft acceptance telemetry per seq - used to auto-degrade the
+    // drafts when acceptance collapses (observed in very long contexts, where
+    // the MTP head drifts from the target distribution and drafts garbage,
+    // sometimes EOS -> the request stops after 1 token). While degraded, the
+    // target falls back to plain decoding; a new prompt resets the telemetry.
+    struct acc_telemetry_t {
+        uint32_t n_verif    = 0;
+        uint32_t n_accepted = 0;
+        uint32_t n_expected = 0;
+        bool     degraded   = false;
+    };
+    std::vector<acc_telemetry_t> acc_telemetry;
+
     common_speculative_impl_draft_mtp(const common_params_speculative & params, uint32_t n_seq)
         : common_speculative_impl(COMMON_SPECULATIVE_TYPE_DRAFT_MTP, n_seq)
         , params(params.draft)
@@ -1457,6 +1470,7 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
         }
 
         pending_h.assign(n_seq, std::vector<float>(n_embd, 0.0f));
+        acc_telemetry.resize(n_seq);
 
         i_last.assign(n_seq, -1);
         i_batch_beg.assign(n_seq, -1);
@@ -1506,6 +1520,7 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
         if (chain_heads) {
             chain_h[seq_id].clear();
         }
+        acc_telemetry[seq_id] = acc_telemetry_t{};
 
         // NOTE: do NOT wipe ctx_dft KV here - begin() runs after the prompt
         // prefill has already written draft KV for this sequence, and the
@@ -1658,6 +1673,14 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
             auto & dp = dparams[seq_id];
 
             if (!dp.drafting) {
+                continue;
+            }
+
+            // auto-degraded: acceptance collapsed (e.g. very long context) -
+            // stop proposing drafts; the server verifies an empty draft
+            // (plain decode) until a new prompt resets the telemetry.
+            if (acc_telemetry[seq_id].degraded) {
+                dp.drafting = false;
                 continue;
             }
 
@@ -1817,6 +1840,21 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
         const int32_t n_rows = verify_h_rows[seq_id];
         if (n_rows <= 0) {
             return;
+        }
+
+        // update rolling acceptance telemetry; when it collapses (typical for
+        // very long contexts), degrade this sequence to plain decoding.
+        auto & tel = acc_telemetry[seq_id];
+        tel.n_accepted += n_accepted;
+        tel.n_expected += (uint32_t) params.n_max;
+        tel.n_verif++;
+        if (!tel.degraded && tel.n_verif >= 12 &&
+                (float) tel.n_accepted / (float) tel.n_expected < 0.15f) {
+            tel.degraded = true;
+            SPC_WRN("seq_id %d: draft acceptance collapsed over %u verify steps "
+                    "(%.2f) - degrading to plain decoding for this prompt\n",
+                    seq_id, tel.n_verif,
+                    (float) tel.n_accepted / (float) tel.n_expected);
         }
 
         const int32_t i_h = std::min<int32_t>(n_accepted, n_rows - 1);
