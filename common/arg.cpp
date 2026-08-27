@@ -4120,6 +4120,14 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         }
     ).set_spec().set_examples({LLAMA_EXAMPLE_SPECULATIVE, LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_CLI}).set_env("LLAMA_ARG_SPEC_DRAFT_TOP_K"));
     add_opt(common_arg(
+        {"--spec-draft-max-ctx", "--draft-max-ctx"}, "N",
+        string_format("stop drafting when the prompt context exceeds this length (default: %d, 0 = disabled)",
+                      params.speculative.draft.draft_max_ctx),
+        [](common_params & params, int value) {
+            params.speculative.draft.draft_max_ctx = value;
+        }
+    ).set_spec().set_examples({LLAMA_EXAMPLE_SPECULATIVE, LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_CLI}).set_env("LLAMA_ARG_SPEC_DRAFT_MAX_CTX"));
+    add_opt(common_arg(
         {"--spec-draft-backend-sampling"},
         {"--no-spec-draft-backend-sampling"},
         string_format("offload draft sampling to the backend (default: %s)",

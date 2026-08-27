@@ -330,6 +330,9 @@ struct common_params_speculative_draft {
 
     float draft_temp  = 0.0f; // draft sampling temperature (0 = disabled/no temp sampler)
     int32_t draft_top_k = 10; // draft sampling top_k
+    int32_t draft_max_ctx = 32768; // stop drafting when the prompt context exceeds this
+                                  // (hybrid/SSM MTP drafts drift in long contexts and become
+                                  // slower than plain decoding; 0 = never disable by length)
 
     bool backend_sampling = true; // offload draft sampling to the backend (default: on)
 

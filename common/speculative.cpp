@@ -1684,6 +1684,17 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
                 continue;
             }
 
+            // long-context guard: hybrid/SSM MTP drafts drift away from the
+            // target distribution as the prompt grows (measured: acceptance
+            // 0.35 at 68k vs 0.8 at 17k on Qwen3.8-27B), making speculation
+            // slower than plain decoding while hurting quality (EOS drafts ->
+            // 1-token stops). Disable drafting beyond the configured length.
+            if (params.draft_max_ctx > 0 && dp.prompt &&
+                    (size_t) dp.prompt->size() > (size_t) params.draft_max_ctx) {
+                dp.drafting = false;
+                continue;
+            }
+
             n_drafting++;
             drafting[seq_id] = true;
             common_sampler_reset(smpls[seq_id].get());
